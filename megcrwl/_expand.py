@@ -10,11 +10,17 @@ _NAMES = ("balance", "extract", "scan", "derive")
 def expand() -> None:
     root = Path(__file__).resolve().parent
     for name in _NAMES:
-        pack = root / f"_pack_{name}.b64"
         dest = root / f"{name}.py"
-        if not pack.exists():
-            continue
-        raw = zlib.decompress(base64.b64decode("".join(pack.read_text().split())))
+        # multipart first
+        parts = sorted(root.glob(f"_pack_{name}_*.b64"))
+        if parts:
+            blob = "".join("".join(p.read_text().split()) for p in parts)
+        else:
+            pack = root / f"_pack_{name}.b64"
+            if not pack.exists():
+                continue
+            blob = "".join(pack.read_text().split())
+        raw = zlib.decompress(base64.b64decode(blob))
         if dest.exists() and dest.read_bytes() == raw:
             continue
         dest.write_bytes(raw)
