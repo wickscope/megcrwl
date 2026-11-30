@@ -20,7 +20,10 @@ def expand() -> None:
             if not pack.exists():
                 continue
             blob = "".join(pack.read_text().split())
-        raw = zlib.decompress(base64.b64decode(blob))
+        try:
+            raw = zlib.decompress(base64.b64decode(blob))
+        except Exception:
+            continue
         if dest.exists() and dest.read_bytes() == raw:
             continue
         dest.write_bytes(raw)
