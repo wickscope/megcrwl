@@ -3,79 +3,135 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Any
 
-from megcrwl.extract import extract_from_text
-from megcrwl.derive import derive_addresses
-from megcrwl.models import Finding, Report, AddressHit
+from megcrwl.extract import extract_candidates
+from megcrwl.derive import (
+    addresses_from_mnemonic,
+    addresses_from_xkey,
+    addresses_from_secp256k1,
+    addresses_from_electrum,
+    fingerprint,
+    redact,
+)
+from megcrwl.models import Finding, Report, AddressHit, ScanStats, SourceRef
 from megcrwl.balance import lookup_many
 
 
-def _read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except Exception:
+def _as_text(raw: bytes) -> str | None:
+    for enc in ("utf-8", "latin-1"):
         try:
-            return path.read_text(encoding="latin-1", errors="replace")
+            return raw.decode(enc)
         except Exception:
-            return ""
+            continue
+    return None
+
+
+def _should_scan(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if path.stat().st_size > 2_000_000:
+        return False
+    return True
 
 
 def scan_path(
     root: str | Path,
     *,
-    offline: bool = False,
-    show_secrets: bool = False,
-    max_files: int = 5000,
+    offline: bool = True,
+    address_count: int = 3,
+    deep: bool = False,
+    balance_limit: int = 50,
 ) -> Report:
     root = Path(root)
-    findings: List[Finding] = []
-    files_scanned = 0
+    files: list[tuple[str, str]] = []
     for dirpath, _, filenames in os.walk(root):
         for name in filenames:
-            if files_scanned >= max_files:
-                break
             path = Path(dirpath) / name
-            if path.stat().st_size > 2_000_000:
+            if not _should_scan(path):
                 continue
-            text = _read_text(path)
-            if not text.strip():
+            text = _as_text(path.read_bytes())
+            if text is None or not text.strip():
                 continue
-            files_scanned += 1
-            for cand in extract_from_text(text, source=str(path)):
-                findings.append(cand)
+            files.append((str(path), text))
+    return scan_files(files, offline=offline, address_count=address_count, deep=deep, balance_limit=balance_limit)
 
-    # Deduplicate by secret fingerprint
-    seen = set()
-    unique: List[Finding] = []
+
+def scan_files(
+    files: list[tuple[str, str]],
+    *,
+    offline: bool = True,
+    address_count: int = 3,
+    deep: bool = False,
+    balance_limit: int = 50,
+) -> Report:
+    findings: list[Finding] = []
+    stats = ScanStats(files=len(files))
+    for source, text in files:
+        for cand in extract_candidates(text, source=source):
+            f = _candidate_to_finding(cand, source, address_count=address_count, deep=deep)
+            if f:
+                findings.append(f)
+                stats.candidates += 1
+
+    seen: set[str] = set()
+    unique: list[Finding] = []
     for f in findings:
-        key = (f.kind, f.secret[:32] if f.secret else "")
-        if key in seen:
+        fp = f.fingerprint or (f.kind + (f.secret or "")[:40])
+        if fp in seen:
             continue
-        seen.add(key)
+        seen.add(fp)
         unique.append(f)
 
-    # Derive addresses
-    hits: List[AddressHit] = []
-    for f in unique:
-        for hit in derive_addresses(f):
-            hits.append(hit)
+    if not offline:
+        _attach_balances(unique, limit=balance_limit, warnings=[])
 
-    if not offline and hits:
-        keys = [(h.chain, getattr(h, "network", "mainnet") or "mainnet", h.address) for h in hits if h.address]
-        results = lookup_many(keys)
-        for h in hits:
-            key = (h.chain, getattr(h, "network", "mainnet") or "mainnet", h.address)
-            if key in results:
-                r = results[key]
-                h.balance = r.get("balance")
-                h.balance_unit = r.get("unit")
-                if r.get("error"):
-                    h.balance_error = r["error"]
+    return Report(findings=unique, stats=stats, offline=offline)
 
-    return Report(
-        findings=unique if show_secrets else [f.redacted() if hasattr(f, "redacted") else f for f in unique],
+
+def _candidate_to_finding(candidate: Any, name: str, *, address_count: int, deep: bool) -> Finding | None:
+    kind = getattr(candidate, "kind", None) or getattr(candidate, "type", "unknown")
+    secret = getattr(candidate, "secret", None) or getattr(candidate, "value", "")
+    if not secret:
+        return None
+    hits: list[AddressHit] = []
+    try:
+        if kind in ("bip39", "mnemonic"):
+            hits = addresses_from_mnemonic(secret, count=address_count)
+        elif kind in ("xprv", "xpub", "yprv", "zprv", "xkey"):
+            hits = addresses_from_xkey(secret, count=address_count)
+        elif kind in ("wif", "hex", "priv"):
+            hits = addresses_from_secp256k1(secret, count=address_count)
+        elif kind in ("electrum",):
+            hits = addresses_from_electrum(secret, count=address_count)
+    except Exception:
+        hits = []
+    return Finding(
+        kind=kind,
+        secret=secret,
+        source=SourceRef(path=name, line=getattr(candidate, "line", None)),
         addresses=hits,
-        files_scanned=files_scanned,
-        offline=offline,
+        fingerprint=fingerprint(secret) if secret else None,
     )
+
+
+def _attach_balances(findings: list[Finding], *, limit: int, warnings: list[str]) -> None:
+    keys = []
+    for f in findings:
+        for h in (f.addresses or []):
+            if h.address:
+                keys.append((h.chain or "bitcoin", getattr(h, "network", "mainnet") or "mainnet", h.address))
+    keys = keys[:limit]
+    if not keys:
+        return
+    try:
+        results = lookup_many(keys)
+        for f in findings:
+            for h in (f.addresses or []):
+                key = (h.chain or "bitcoin", getattr(h, "network", "mainnet") or "mainnet", h.address)
+                if key in results:
+                    r = results[key]
+                    h.balance = r.get("balance")
+                    h.balance_unit = r.get("unit")
+    except Exception as e:
+        warnings.append(str(e)[:120])
