@@ -1,0 +1,2 @@
+bip_utils==2.14.1
+pytest>=8.0.0
