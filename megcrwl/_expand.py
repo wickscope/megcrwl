@@ -7,11 +7,11 @@ from pathlib import Path
 
 _NAMES = ("balance", "extract", "scan", "derive")
 
+
 def expand() -> None:
     root = Path(__file__).resolve().parent
     for name in _NAMES:
         dest = root / f"{name}.py"
-        # multipart first
         parts = sorted(root.glob(f"_pack_{name}_*.b64"))
         if parts:
             blob = "".join("".join(p.read_text().split()) for p in parts)
@@ -24,6 +24,7 @@ def expand() -> None:
         if dest.exists() and dest.read_bytes() == raw:
             continue
         dest.write_bytes(raw)
+
 
 if __name__ == "__main__":
     expand()
