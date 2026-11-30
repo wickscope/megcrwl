@@ -1,37 +1,73 @@
-# MegCRWL (Megalodon)
+# MegCRWL
 
-Local-first cryptocurrency backup recovery scanner for Linux / Kali / Debian.
+Local-first cryptocurrency backup scanner for Linux (Debian, Kali, Ubuntu).
 
-Scans files for WIF, BIP39, ETH/SOL keys, extended keys, keystores. Derives BTC/ETH/SOL addresses. Optional public-address balance checks. Secrets never leave the machine unless you enable balances (and then only public addresses are queried). No signing.
+```
+        ____
+   ____/    \____
+  /  MEGALODON   \
+  \   MEGCRWL    /
+   \____________/
+```
 
-## Quick install (git)
+It scans files for wallet secrets, derives public addresses, and can optionally look up balances. Private keys never leave the machine. There is no signing and no broadcasting.
+
+Finds and checks:
+
+- Bitcoin WIF and mini keys
+- BIP39 mnemonics (12/15/18/21/24) and optional passphrases
+- Electrum v2 seeds
+- Ethereum hex private keys and keystores (keystore passwords are not cracked)
+- Solana keypairs and seeds
+- BIP32/49/84/86 extended keys (`xprv`, `yprv`, `zprv`, and public counterparts)
+- Watch-only addresses already written in the backup
+
+Derivation covers BTC (legacy, nested SegWit, native SegWit, Taproot), ETH, and SOL.
+
+## Install
 
 ```bash
 git clone https://github.com/wickscope/megcrwl.git
 cd megcrwl
+chmod +x install.sh
 ./install.sh
 ```
 
-Then:
+Debian / Kali, if `venv` is missing:
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip python3-full
+./install.sh
+```
+
+Python 3.10+ is required. `install.sh` creates `.venv`, installs `bip_utils`, runs the test suite, and smoke-scans `sample-backups/`.
+
+## Use
 
 ```bash
 source .venv/bin/activate
-python megcrwl.py scan sample-backups/ --offline
-python megcrwl.py scan /path/to/your/backups/ --offline --show-secrets
+
+# recommended first run — no network
+python megcrwl.py scan /path/to/backups/ --offline
+
+# print secrets in the terminal
+python megcrwl.py scan /path/to/backups/ --offline --show-secrets
+
+# also query public balances (addresses only)
+python megcrwl.py scan /path/to/backups/
+
+# JSON report, file mode 0600
+python megcrwl.py scan /path/to/backups/ --offline --format json --json report.json
 ```
 
-## Requirements
+Useful flags: `--deep`, `--address-count N`, `--max-file-mb N`, `--balance-limit N`, `--redact`.
 
-- Python 3.10+
-- On Debian/Kali/Ubuntu: `sudo apt install -y python3 python3-venv python3-pip build-essential`
+## Tests
 
-## Security
+```bash
+source .venv/bin/activate
+python -m pytest tests -q
+```
 
-- Offline by default when you pass `--offline`
-- Network mode only queries public addresses
-- Reports written mode 0600
-- No private keys or seeds are sent to any network service
-
-## License
-
-MIT
+`sample-backups/` holds public test vectors (BIP39 abandon, Bitcoin wiki WIF, go-ethereum example key). They are not personal wallets.

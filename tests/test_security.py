@@ -1,4 +1,4 @@
-"""Network lookups must refuse secrets."""
+"""Network lookups must be incapable of receiving a secret."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ FORBIDDEN = (
     "eth_sendRawTransaction",
     "sendrawtransaction",
     "sendtoaddress",
+    "sign_transaction",
     "signTransaction",
 )
 
@@ -63,20 +64,16 @@ def test_lookup_refuses_secrets_and_only_sends_the_address():
             body = b"[]"
         else:
             body = json.dumps(
-                {
-                    "chain_stats": {
-                        "funded_txo_sum": 1500,
-                        "spent_txo_sum": 500,
-                        "tx_count": 2,
-                    },
-                    "mempool_stats": {},
-                }
+                {"chain_stats": {"funded_txo_sum": 1500, "spent_txo_sum": 500, "tx_count": 2}, "mempool_stats": {}}
             ).encode()
         return _Response(body)
 
     address = "1GAehh7TsJAHuUAeKZcXf5CnwuGuGgyX2S"
     result = lookup_bitcoin(address, "mainnet", timeout=2, opener=opener)
     assert result["balance"] == "0.00001"
+    assert result["tx_count"] == 2
+    assert calls
     blob = " ".join(url + (data.decode() if data else "") for url, data in calls)
     assert address in blob
     assert WIF not in blob
+    assert "abandon" not in blob

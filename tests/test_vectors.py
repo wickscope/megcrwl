@@ -51,20 +51,20 @@ def test_wif_mini_and_eth_key():
     assert decoded is not None
     raw, compressed, network = decoded
     assert compressed is False and network == "mainnet"
+    assert raw.hex() == "0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d"
     hits = addresses_from_secp256k1(raw, compressed=False, path="wif")
     assert any(hit.address == "1GAehh7TsJAHuUAeKZcXf5CnwuGuGgyX2S" and hit.format == "p2pkh" for hit in hits)
     assert not any(hit.format == "p2wpkh" for hit in hits)
+
+    assert decode_wif(WIF[:-1] + ("K" if WIF[-1] != "K" else "L")) is None
     mini = decode_mini(MINI)
     assert mini is not None
-    uncompressed = addresses_from_secp256k1(
-        mini, compressed=False, path="mini", formats=("p2pkh",), include_eth=False
-    )
+    uncompressed = addresses_from_secp256k1(mini, compressed=False, path="mini", formats=("p2pkh",), include_eth=False)
     assert uncompressed[0].address == "1CciesT23BNionJeXrbxmjc7ywfiyM4oLW"
+
     eth_hits = addresses_from_secp256k1(bytes.fromhex(ETH), compressed=True, path="hex")
-    assert any(
-        hit.chain == "ethereum" and hit.address == "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
-        for hit in eth_hits
-    )
+    assert any(hit.chain == "ethereum" and hit.address == "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23" for hit in eth_hits)
+    assert any(hit.chain == "bitcoin" and hit.format == "p2wpkh" for hit in eth_hits)
 
 
 def test_extended_keys_match_bip_paths():
@@ -73,11 +73,13 @@ def test_extended_keys_match_bip_paths():
     hits, _wallets, _notes, meta = derived
     assert meta["private"] is True and meta["depth"] == 3
     assert any(hit.address == "1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA" for hit in hits)
+
     public = addresses_from_xkey(ZPUB, count=1, deep=False)
     assert public is not None
     hits, _wallets, notes, meta = public
     assert meta["private"] is False and meta["script"] == "p2wpkh"
     assert any(hit.address == "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu" for hit in hits)
+    assert any("Public extended key" in note for note in notes)
 
 
 def test_solana_keypair_roundtrip():
@@ -90,22 +92,29 @@ def test_solana_keypair_roundtrip():
     assert decoded is not None
     _seed, address = decoded
     assert address == "F25s3DdjXdCxYBhh2z8FBusVEMT4b9bGNFVKJi3wFoF4"
+    assert decode_sol_keypair(raw + b"\x00" * 32) is None
 
 
-def test_electrum_v2():
+def test_electrum_v2_not_confused_with_garbage():
     assert electrum_v2_type(ELECTRUM) == "standard"
     hits, _wallets, _notes = addresses_from_electrum(ELECTRUM, "standard", count=1)
     assert hits[0].address == "11NEuhRJ6CMyc3PNzWaLEZZWaZVuF6aPp"
+    assert electrum_v2_type("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about") is None
 
 
-def test_extractor_rejects_unlabeled_hashes():
+def test_extractor_rejects_unlabeled_hashes_and_bad_phrases():
     text = "\n".join(
         [
             "txid: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+            "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTK",
             f"private_key=0x{ETH}",
+            ELECTRUM,
         ]
     )
     kinds = {item.kind for item in extract_candidates(text)}
     assert "eth_key" in kinds
+    assert "electrum_v2" in kinds or "bip39" in kinds
     assert "wif" not in kinds
+    secrets = {item.secret for item in extract_candidates(text)}
+    assert not any(secret.startswith("0123456789abcdef") for secret in secrets)

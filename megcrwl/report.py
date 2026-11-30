@@ -28,12 +28,9 @@ def write_json(report: Report, path: str, *, include_secrets: bool) -> None:
 
 
 def render_text(report: Report, *, show_secrets: bool) -> str:
-    from megcrwl.banner import BANNER
-
     stats = report.stats
     lines = [
-        BANNER.strip(),
-        "",
+        "MegCRWL",
         report.to_dict(include_secrets=False)["secrets_policy"],
         f"root: {report.root}",
         (
@@ -63,9 +60,7 @@ def render_text(report: Report, *, show_secrets: bool) -> str:
         else:
             lines.append(f"    secret: {finding.redacted}")
             if any(finding.passphrases):
-                lines.append(
-                    f"    passphrases labeled nearby: {sum(1 for p in finding.passphrases if p)}"
-                )
+                lines.append(f"    passphrases labeled nearby: {sum(1 for p in finding.passphrases if p)}")
         if finding.wallets:
             lines.append("    wallets: " + "; ".join(finding.wallets))
         for note in finding.notes:

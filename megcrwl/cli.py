@@ -27,9 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--format", choices=("text", "json", "both"), default="text")
     scan.add_argument("--json", dest="json_out", help="Write a JSON report to this path (mode 0600)")
     scan.add_argument("--offline", action="store_true", help="Do not query balance APIs")
-    scan.add_argument(
-        "--address-count", type=int, default=3, help="Receive addresses to derive per path (1-20)"
-    )
+    scan.add_argument("--address-count", type=int, default=3, help="Receive addresses to derive per path (1-20)")
     scan.add_argument("--deep", action="store_true", help="Derive more indexes and change addresses")
     scan.add_argument("--max-file-mb", type=float, default=8.0)
     scan.add_argument("--balance-limit", type=int, default=48)

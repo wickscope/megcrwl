@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# MegCRWL (Megalodon) — Debian / Kali / Ubuntu one-shot install
-# Do NOT use the incomplete GitHub skeleton. Use this package only.
+# MegCRWL — Debian / Kali / Ubuntu install. No packed modules. Source is the .py files.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,45 +7,62 @@ cd "$ROOT"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-echo "==> MegCRWL (Megalodon) installer"
-echo "    Working directory: $ROOT"
+echo "==> MegCRWL installer"
+echo "    $ROOT"
 echo
 
-# --- Python presence ---
-if ! command -v python3 >/dev/null 2>&1; then
-  die "python3 not found.
-On Debian/Kali/Ubuntu run:
+command -v python3 >/dev/null 2>&1 || die "python3 not found.
   sudo apt update
   sudo apt install -y python3 python3-venv python3-pip"
-fi
 
-PYVER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-PY_MAJOR=$(python3 -c 'import sys; print(sys.version_info.major)')
-PY_MINOR=$(python3 -c 'import sys; print(sys.version_info.minor)')
-echo "    Found Python $PYVER"
+PYVER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+echo "    Python $PYVER"
+python3 - << 'PY'
+import sys
+if sys.version_info < (3, 10):
+    raise SystemExit(f"Python 3.10+ required, found {sys.version.split()[0]}")
+PY
 
-if [[ "$PY_MAJOR" -lt 3 ]] || [[ "$PY_MINOR" -lt 10 ]]; then
-  die "Python 3.10+ required (found $PYVER)"
-fi
-
-# --- Ensure venv module works ---
-if ! python3 -c "import venv" 2>/dev/null; then
-  die "python3 venv module missing.
-Install it with:
+python3 -c "import venv" 2>/dev/null || die "python3 venv module missing.
   sudo apt update
   sudo apt install -y python3-venv python3-pip"
-fi
 
-# --- Create / recreate venv ---
+echo "==> Checking source files"
+python3 - << 'PY'
+import pathlib, py_compile, sys
+root = pathlib.Path(".")
+needed = [
+    "megcrwl/__init__.py",
+    "megcrwl/__main__.py",
+    "megcrwl/balance.py",
+    "megcrwl/cli.py",
+    "megcrwl/derive.py",
+    "megcrwl/extract.py",
+    "megcrwl/models.py",
+    "megcrwl/report.py",
+    "megcrwl/scan.py",
+    "megcrwl/words.py",
+    "megcrwl.py",
+    "requirements.txt",
+]
+missing = [p for p in needed if not (root / p).is_file()]
+if missing:
+    print("missing:", ", ".join(missing), file=sys.stderr)
+    raise SystemExit(1)
+for path in root.joinpath("megcrwl").glob("*.py"):
+    py_compile.compile(str(path), doraise=True)
+py_compile.compile("megcrwl.py", doraise=True)
+print("    source compiles")
+PY
+
 if [[ -d .venv ]]; then
   echo "==> Removing old .venv"
   rm -rf .venv
 fi
 
-echo "==> Creating virtualenv at $ROOT/.venv"
+echo "==> Creating virtualenv"
 if ! python3 -m venv .venv; then
   die "python3 -m venv failed.
-On Debian this usually means the ensurepip package is missing. Run:
   sudo apt update
   sudo apt install -y python3-venv python3-pip python3-full
 Then re-run:  ./install.sh"
@@ -54,17 +70,11 @@ fi
 
 # shellcheck disable=SC1091
 source .venv/bin/activate
-
-# Confirm we are inside the venv
-if [[ -z "${VIRTUAL_ENV:-}" ]]; then
-  die "Failed to activate virtualenv"
-fi
+[[ -n "${VIRTUAL_ENV:-}" ]] || die "Failed to activate virtualenv"
 echo "    Activated: $VIRTUAL_ENV"
 
-# --- pip bootstrap (handles broken ensurepip on some Debian images) ---
-echo "==> Ensuring pip works"
+echo "==> Ensuring pip"
 if ! python -m pip --version >/dev/null 2>&1; then
-  echo "    pip missing inside venv — bootstrapping with ensurepip / get-pip"
   python -m ensurepip --upgrade 2>/dev/null || true
   if ! python -m pip --version >/dev/null 2>&1; then
     curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip-megcrwl.py
@@ -72,59 +82,44 @@ if ! python -m pip --version >/dev/null 2>&1; then
     rm -f /tmp/get-pip-megcrwl.py
   fi
 fi
-
 python -m pip install --upgrade pip setuptools wheel
 
-# --- Dependencies ---
-echo "==> Installing Python dependencies"
+echo "==> Installing dependencies"
 if ! python -m pip install -r requirements.txt; then
   die "pip install failed.
-Common fix on Debian:
   sudo apt install -y build-essential python3-dev
 Then re-run:  ./install.sh"
 fi
 
-# --- Expand packed modules ---
-echo "==> Expanding packed scanner modules"
-python -c "from megcrwl._expand import expand; expand()"
-
-# --- Sanity import ---
 echo "==> Verifying imports"
-python -c "from bip_utils import Bip39MnemonicValidator; from megcrwl.cli import main; print('    imports OK')"
+python - << 'PY'
+from bip_utils import Bip39MnemonicValidator
+from megcrwl.balance import lookup_one
+from megcrwl.cli import main
+from megcrwl.derive import addresses_from_mnemonic
+from megcrwl.extract import extract_candidates
+from megcrwl.scan import scan_path
+print("    imports OK")
+PY
 
-# --- Tests ---
 echo "==> Running tests"
-if ! python -m pytest tests -q; then
-  die "Tests failed. Please report the full output."
-fi
+python -m pytest tests -q
 
-# --- Smoke scan ---
-echo "==> Smoke-scan sample-backups (offline)"
+echo "==> Smoke scan (offline)"
 python megcrwl.py scan sample-backups/ --offline >/dev/null
 echo "    sample scan OK"
 
-cat <<'MSG'
+cat << 'MSG'
 
 ============================================================
-  MegCRWL (Megalodon) is installed and working.
+  MegCRWL is installed.
 ============================================================
 
-Activate in every new shell:
   source .venv/bin/activate
+  python megcrwl.py scan /path/to/backups/ --offline
+  python megcrwl.py scan /path/to/backups/ --offline --show-secrets
+  python megcrwl.py scan /path/to/backups/ --format json --json report.json
 
-Scan your own backups (recommended first — offline):
-  python megcrwl.py scan /path/to/your/backups/ --offline
-
-Show secrets in the report:
-  python megcrwl.py scan /path/to/your/backups/ --offline --show-secrets
-
-With balance checks on public addresses only:
-  python megcrwl.py scan /path/to/your/backups/
-
-JSON report (file mode 0600):
-  python megcrwl.py scan /path/to/your/backups/ --format json --json report.json
-
-Secrets never leave this machine unless you enable balances
-(and then only derived public addresses are queried).
-No signing or broadcasting code is present.
+Secrets stay on this machine. Omit --offline only to query public
+addresses. MegCRWL never signs or broadcasts.
 MSG

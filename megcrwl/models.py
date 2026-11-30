@@ -1,8 +1,8 @@
-"""Scan result data objects. Secrets stay in these objects until a local report is written."""
+"""Plain data objects for scan results. Secrets never leave these objects except into a local report."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, asdict
 from typing import Any
 
 
@@ -56,9 +56,9 @@ class Finding:
             "fingerprint": self.fingerprint,
             "secret": self.secret if include_secrets else None,
             "redacted": self.redacted,
-            "passphrases": list(self.passphrases)
-            if include_secrets
-            else ["set" if p else "" for p in self.passphrases],
+            "passphrases": list(self.passphrases) if include_secrets else [
+                "set" if p else "" for p in self.passphrases
+            ],
             "sources": [s.to_dict() for s in self.sources],
             "addresses": [a.to_dict(include_secrets=include_secrets) for a in self.addresses],
             "notes": list(self.notes),

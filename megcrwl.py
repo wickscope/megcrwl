@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MegCRWL — local-first cryptocurrency backup recovery scanner.
+"""MegCRWL local recovery scanner.
 
     python3 megcrwl.py scan ~/Documents/crypto-backups/
 """

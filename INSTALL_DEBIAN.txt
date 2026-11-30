@@ -1,36 +1,15 @@
-MegCRWL (Megalodon) — Debian / Kali / Ubuntu install
+MegCRWL on Debian / Kali / Ubuntu
+=================================
 
-IMPORTANT
----------
-Do NOT use:  git clone https://github.com/wickscope/megcrwl
-That repository is still an incomplete skeleton and will not install.
+  sudo apt update
+  sudo apt install -y git python3 python3-venv python3-pip python3-full
+  git clone https://github.com/wickscope/megcrwl.git
+  cd megcrwl
+  chmod +x install.sh
+  ./install.sh
+  source .venv/bin/activate
+  python megcrwl.py scan sample-backups/ --offline
 
-Use only the complete archive you received:
-  megcrwl-megalodon-complete.tar.gz
-
-Steps
------
-1) Extract
-   tar -xzf megcrwl-megalodon-complete.tar.gz
-   cd megcrwl
-
-2) System packages (once)
-   sudo apt update
-   sudo apt install -y python3 python3-venv python3-pip python3-full
-
-3) Install the app
-   chmod +x install.sh
-   ./install.sh
-
-4) Use it
-   source .venv/bin/activate
-   python megcrwl.py scan sample-backups/ --offline
-   python megcrwl.py scan ~/Documents/crypto-backups/ --offline
-
-If install.sh fails
--------------------
-- "venv module missing" / "ensurepip" → install python3-venv python3-full
-- "pip install failed" building wheels → install build-essential python3-dev
-- Then re-run ./install.sh
-
-You do not need GitHub for anything. The tarball is the whole app.
+Requires Python 3.10 or newer.
+The installer refuses to continue if any scanner module fails to compile.
+Do not use old _pack_*.b64 files. This tree is plain Python.

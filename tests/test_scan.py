@@ -1,4 +1,4 @@
-"""End-to-end scan and redaction."""
+"""End-to-end scan, deduplication, and redaction."""
 
 from __future__ import annotations
 
@@ -20,21 +20,28 @@ def test_scan_dedup_and_binary_strings(tmp_path):
     folder.mkdir()
     (folder / "notes.txt").write_text(f"seed phrase:\n{ABANDON}\n\nwif {WIF}\n", encoding="utf-8")
     (folder / "copy.log").write_text(f"another copy {WIF}\n", encoding="utf-8")
+    (folder / "noise.csv").write_text("txid,hash\nabc,0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", encoding="utf-8")
     blob = b"\x00\x01binary" + WIF.encode() + b"\x00trailing"
     (folder / "wallet.dat").write_bytes(blob)
+    (folder / "ignore.png").write_text(ABANDON, encoding="utf-8")
+
     report = scan_path(folder, balances=False, address_count=1)
     kinds = {finding.kind for finding in report.findings}
     assert "bip39" in kinds
     assert "wif" in kinds
     wif = next(finding for finding in report.findings if finding.kind == "wif")
-    assert len(wif.sources) >= 2
     assert any(source.file.endswith("wallet.dat") for source in wif.sources)
+    assert report.stats.duplicates_collapsed >= 1
+    assert all("ignore.png" not in source.file for finding in report.findings for source in finding.sources)
     text = render_text(report, show_secrets=False)
     assert WIF not in text
+    assert ABANDON not in text
     assert "1GAehh7TsJAHuUAeKZcXf5CnwuGuGgyX2S" in text
+    revealed = render_text(report, show_secrets=True)
+    assert WIF in revealed
 
 
-def test_json_report_permissions(tmp_path):
+def test_json_report_permissions_and_redaction(tmp_path):
     report = scan_files([("a.txt", WIF + "\n")], root="memory", balances=False, address_count=1)
     target = tmp_path / "report.json"
     write_json(report, str(target), include_secrets=False)
@@ -42,9 +49,11 @@ def test_json_report_permissions(tmp_path):
     assert mode == 0o600
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["findings"][0]["secret"] is None
+    assert "sign" not in payload["secrets_policy"].lower() or "does not sign" in payload["secrets_policy"]
+    assert payload["findings"][0]["addresses"]
 
 
-def test_keystore_not_decrypted():
+def test_keystore_is_not_decrypted():
     keystore = {
         "version": 3,
         "address": "2c7536e3605d9c16a7a3d7b1898e529396a65c23",
@@ -59,4 +68,19 @@ def test_keystore_not_decrypted():
     report = scan_files([("utc.json", json.dumps(keystore))], balances=False)
     finding = next(item for item in report.findings if item.kind == "keystore")
     assert finding.secret == ""
+    assert any(hit.address.lower() == "0x2c7536e3605d9c16a7a3d7b1898e529396a65c23" for hit in finding.addresses)
     assert any("not decrypted" in note for note in finding.notes)
+
+
+def test_passphrase_changes_ethereum_address():
+    phrase = ABANDON
+    report = scan_files(
+        [("seed.txt", f"mnemonic: {phrase}\npassphrase: TREZOR\n")],
+        balances=False,
+        address_count=1,
+    )
+    finding = next(item for item in report.findings if item.kind == "bip39")
+    empty = {hit.address for hit in finding.addresses if hit.chain == "ethereum" and hit.passphrase == ""}
+    labeled = {hit.address for hit in finding.addresses if hit.chain == "ethereum" and hit.passphrase == "TREZOR"}
+    assert empty and labeled
+    assert empty.isdisjoint(labeled)
