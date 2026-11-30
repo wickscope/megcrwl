@@ -84,6 +84,10 @@ Common fix on Debian:
 Then re-run:  ./install.sh"
 fi
 
+# --- Expand packed modules ---
+echo "==> Expanding packed scanner modules"
+python -c "from megcrwl._expand import expand; expand()"
+
 # --- Sanity import ---
 echo "==> Verifying imports"
 python -c "from bip_utils import Bip39MnemonicValidator; from megcrwl.cli import main; print('    imports OK')"
