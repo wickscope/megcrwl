@@ -1,156 +1,190 @@
 """Public-address balance and history lookups.
 
 Accepts chain names and addresses only. Never receive secrets, seeds, or
-extended private keys. Requests are rate-limited and fail soft.
+extended private keys. Requests are refused unless the value matches a
+public-address pattern.
 """
+
 from __future__ import annotations
 
 import json
-import time
+import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable
 
-from megcrwl.models import AddressHit
+USER_AGENT = "MegCRWL/1.0 (local recovery; public address query only)"
+BTC_ADDRESS = re.compile(
+    r"^(?:[13][1-9A-HJ-NP-Za-km-z]{25,34}|bc1[ac-hj-np-z02-9]{11,87}|tb1[ac-hj-np-z02-9]{11,87})$"
+)
+ETH_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+SOL_ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
-
-@dataclass
-class BalanceResult:
-    chain: str
-    address: str
-    balance: Optional[float] = None
-    unit: str = ""
-    raw: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
+Opener = Callable[..., Any]
 
 
-_UA = "MegCRWL/1.0 (local recovery scanner; public addresses only)"
-_TIMEOUT = 12
-_LAST: Dict[str, float] = {}
-_MIN_INTERVAL = 0.35
+def assert_public_address(chain: str, address: str) -> None:
+    if chain == "bitcoin" and BTC_ADDRESS.fullmatch(address):
+        return
+    if chain == "ethereum" and ETH_ADDRESS.fullmatch(address):
+        return
+    if chain == "solana" and SOL_ADDRESS.fullmatch(address):
+        return
+    raise ValueError(f"refusing network lookup for non-address on {chain}")
 
 
-def _throttle(key: str) -> None:
-    now = time.monotonic()
-    last = _LAST.get(key, 0.0)
-    wait = _MIN_INTERVAL - (now - last)
-    if wait > 0:
-        time.sleep(wait)
-    _LAST[key] = time.monotonic()
+def _request(url: str, timeout: float, body: bytes | None = None, opener: Opener | None = None) -> Any:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    open_fn = opener or urllib.request.urlopen
+    with open_fn(req, timeout=timeout) as response:
+        payload = response.read()
+    return json.loads(payload.decode("utf-8"))
 
 
-def _get_json(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[Optional[Dict], Optional[str]]:
-    h = {"User-Agent": _UA, "Accept": "application/json"}
-    if headers:
-        h.update(headers)
-    req = urllib.request.Request(url, headers=h, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return json.loads(body), None
-    except urllib.error.HTTPError as e:
-        return None, f"HTTP {e.code}"
-    except Exception as e:
-        return None, str(e)[:120]
+def _amount(raw: int, decimals: int) -> str:
+    sign = "-" if raw < 0 else ""
+    raw = abs(int(raw))
+    whole = raw // (10 ** decimals)
+    frac = raw % (10 ** decimals)
+    if frac == 0:
+        return f"{sign}{whole}"
+    s = f"{frac:0{decimals}d}".rstrip("0")
+    return f"{sign}{whole}.{s}"
 
 
-def _btc_mempool(address: str) -> BalanceResult:
-    _throttle("mempool")
-    url = f"https://mempool.space/api/address/{address}"
-    data, err = _get_json(url)
-    if err:
-        return BalanceResult("btc", address, error=err)
-    try:
-        funded = data.get("chain_stats", {}).get("funded_txo_sum", 0) or 0
-        spent = data.get("chain_stats", {}).get("spent_txo_sum", 0) or 0
-        sats = int(funded) - int(spent)
-        return BalanceResult("btc", address, balance=sats / 1e8, unit="BTC", raw=data)
-    except Exception as e:
-        return BalanceResult("btc", address, error=str(e)[:120])
-
-
-def _eth_ankr_or_etherscan(address: str) -> BalanceResult:
-    # Prefer public Ankr then fall back style; no API key required for basic
-    _throttle("eth")
-    # eth_getBalance via public RPC
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "eth_getBalance",
-        "params": [address, "latest"],
+def _empty(chain: str, unit: str, status: str = "ok", error: str | None = None) -> dict[str, Any]:
+    return {
+        "chain": chain,
+        "unit": unit,
+        "balance": "0",
+        "status": status,
+        "error": error,
+        "tokens": [],
+        "txs": [],
     }
-    url = "https://rpc.ankr.com/eth"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode(),
-        headers={"User-Agent": _UA, "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            body = json.loads(resp.read().decode())
-            hexbal = body.get("result")
-            if hexbal is None:
-                return BalanceResult("eth", address, error=str(body.get("error", "no result"))[:120])
-            wei = int(hexbal, 16)
-            return BalanceResult("eth", address, balance=wei / 1e18, unit="ETH", raw=body)
-    except Exception as e:
-        return BalanceResult("eth", address, error=str(e)[:120])
 
 
-def _sol_rpc(address: str) -> BalanceResult:
-    _throttle("sol")
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "getBalance",
-        "params": [address],
+def lookup_bitcoin(address: str, network: str, timeout: float, opener: Opener | None = None) -> dict[str, Any]:
+    assert_public_address("bitcoin", address)
+    base = "https://mempool.space" if network != "testnet" else "https://mempool.space/testnet"
+    data = _request(f"{base}/api/address/{address}", timeout, opener=opener)
+    funded = int(data.get("chain_stats", {}).get("funded_txo_sum", 0) or 0)
+    spent = int(data.get("chain_stats", {}).get("spent_txo_sum", 0) or 0)
+    sats = funded - spent
+    return {
+        "chain": "bitcoin",
+        "unit": "BTC",
+        "balance": _amount(sats, 8),
+        "status": "ok",
+        "error": None,
+        "tokens": [],
+        "txs": [],
+        "raw": {"funded": funded, "spent": spent},
     }
-    url = "https://api.mainnet-beta.solana.com"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode(),
-        headers={"User-Agent": _UA, "Content-Type": "application/json"},
-        method="POST",
-    )
+
+
+def lookup_ethereum(address: str, timeout: float, opener: Opener | None = None) -> dict[str, Any]:
+    assert_public_address("ethereum", address)
+    payload = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, "latest"]}
+    ).encode()
+    data = _request("https://rpc.ankr.com/eth", timeout, body=payload, opener=opener)
+    if "error" in data:
+        return _empty("ethereum", "ETH", "error", str(data["error"])[:180])
+    wei = int(data.get("result") or "0x0", 16)
+    out = {
+        "chain": "ethereum",
+        "unit": "ETH",
+        "balance": _amount(wei, 18),
+        "status": "ok",
+        "error": None,
+        "tokens": [],
+        "txs": [],
+    }
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            body = json.loads(resp.read().decode())
-            if "error" in body:
-                return BalanceResult("sol", address, error=str(body["error"])[:120])
-            lamports = body.get("result", {}).get("value")
-            if lamports is None:
-                return BalanceResult("sol", address, error="no value")
-            return BalanceResult("sol", address, balance=lamports / 1e9, unit="SOL", raw=body)
-    except Exception as e:
-        return BalanceResult("sol", address, error=str(e)[:120])
-
-
-def lookup(chain: str, address: str) -> BalanceResult:
-    c = (chain or "").lower().strip()
-    if c in ("btc", "bitcoin"):
-        return _btc_mempool(address)
-    if c in ("eth", "ethereum"):
-        return _eth_ankr_or_etherscan(address)
-    if c in ("sol", "solana"):
-        return _sol_rpc(address)
-    return BalanceResult(c or "unknown", address, error=f"unsupported chain {chain}")
-
-
-def enrich_hits(hits: List[AddressHit], offline: bool = False) -> List[AddressHit]:
-    if offline:
-        return hits
-    out: List[AddressHit] = []
-    for h in hits:
-        if not h.address:
-            out.append(h)
-            continue
-        res = lookup(h.chain, h.address)
-        if res.error:
-            h.balance_error = res.error
-        else:
-            h.balance = res.balance
-            h.balance_unit = res.unit
-        out.append(h)
+        out["tokens"] = _eth_tokens(address, timeout, opener)
+        out["txs"] = _eth_txs(address, timeout, opener)
+    except Exception:
+        pass
     return out
+
+
+def _eth_tokens(address: str, timeout: float, opener: Opener | None) -> list[dict[str, Any]]:
+    return []
+
+
+def _eth_txs(address: str, timeout: float, opener: Opener | None) -> list[dict[str, Any]]:
+    return []
+
+
+def lookup_solana(address: str, timeout: float, opener: Opener | None = None) -> dict[str, Any]:
+    assert_public_address("solana", address)
+    payload = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "getBalance", "params": [address]}
+    ).encode()
+    data = _request("https://api.mainnet-beta.solana.com", timeout, body=payload, opener=opener)
+    if "error" in data:
+        return _empty("solana", "SOL", "error", str(data["error"])[:180])
+    lamports = int((data.get("result") or {}).get("value") or 0)
+    return {
+        "chain": "solana",
+        "unit": "SOL",
+        "balance": _amount(lamports, 9),
+        "status": "ok",
+        "error": None,
+        "tokens": [],
+        "txs": [],
+    }
+
+
+def lookup_one(
+    chain: str,
+    network: str,
+    address: str,
+    timeout: float = 12.0,
+    opener: Opener | None = None,
+) -> dict[str, Any]:
+    chain = (chain or "").lower()
+    if chain in ("bitcoin", "btc"):
+        return lookup_bitcoin(address, network or "mainnet", timeout, opener)
+    if chain in ("ethereum", "eth"):
+        return lookup_ethereum(address, timeout, opener)
+    if chain in ("solana", "sol"):
+        return lookup_solana(address, timeout, opener)
+    return _empty(chain or "unknown", "", "error", f"unsupported chain {chain}")
+
+
+def lookup_many(
+    keys: list[tuple[str, str, str]],
+    timeout: float = 12.0,
+    workers: int = 4,
+    opener: Opener | None = None,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    unique = list(dict.fromkeys(keys))
+    results: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def run(key: tuple[str, str, str]) -> tuple[tuple[str, str, str], dict[str, Any]]:
+        chain, network, address = key
+        try:
+            return key, lookup_one(chain, network, address, timeout, opener)
+        except Exception as exc:
+            unit = {"bitcoin": "BTC", "ethereum": "ETH", "solana": "SOL"}.get(chain, "")
+            return key, _empty(chain, unit, "error", _short(exc))
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = [pool.submit(run, key) for key in unique]
+        for future in as_completed(futures):
+            key, value = future.result()
+            results[key] = value
+    return results
+
+
+def _short(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"http {exc.code}"
+    text = str(exc).strip().splitlines()
+    return (text[0] if text else exc.__class__.__name__)[:180]
