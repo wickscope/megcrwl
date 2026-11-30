@@ -1,0 +1,11 @@
+# Public BIP39 / Bitcoin wiki test vectors — not a personal wallet.
+# Safe to commit; these are well-known published examples.
+
+seed phrase:
+abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about
+
+paper wallet WIF (uncompressed, wiki example)
+5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ
+
+casascius mini key
+S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy
