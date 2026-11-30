@@ -2,24 +2,22 @@
 from __future__ import annotations
 
 import base64
-import json
 import zlib
 from pathlib import Path
 
-# zlib+base64 of balance.py, extract.py, scan.py, derive.py
-_PAYLOAD = ""
+_NAMES = ("balance", "extract", "scan", "derive")
 
 def expand() -> None:
     root = Path(__file__).resolve().parent
-    if not _PAYLOAD:
-        return
-    data = json.loads(_PAYLOAD)
-    for name, blob in data.items():
-        path = root / f"{name}.py"
-        raw = zlib.decompress(base64.b64decode(blob))
-        if path.exists() and path.read_bytes() == raw:
+    for name in _NAMES:
+        pack = root / f"_pack_{name}.b64"
+        dest = root / f"{name}.py"
+        if not pack.exists():
             continue
-        path.write_bytes(raw)
+        raw = zlib.decompress(base64.b64decode("".join(pack.read_text().split())))
+        if dest.exists() and dest.read_bytes() == raw:
+            continue
+        dest.write_bytes(raw)
 
 if __name__ == "__main__":
     expand()
